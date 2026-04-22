@@ -1,0 +1,104 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Admin Collection ---
+    match /admins/{adminId} {
+      allow read: if isSignedIn();
+      allow write: if false; // Managed via console for security
+    }
+
+    // --- Menu Items ---
+    match /menuItems/{itemId} {
+      function isValidMenuItem(data) {
+        return data.keys().hasAll(['name', 'price', 'priceValue', 'category']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+               data.price is string && data.price.size() <= 20 &&
+               data.priceValue is number && data.priceValue >= 0 &&
+               data.category is string &&
+               (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+               (!('isAvailable' in data) || (data.isAvailable is bool)) &&
+               (!('order' in data) || (data.order is number));
+      }
+
+      allow read: if true;
+      allow create: if isAdmin() && isValidMenuItem(incoming());
+      allow update: if isAdmin() && isValidMenuItem(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // --- Orders ---
+    match /orders/{orderId} {
+      function isValidOrder(data) {
+        return data.keys().hasAll(['items', 'total', 'status', 'createdAt']) &&
+               data.items is list && data.items.size() > 0 &&
+               data.total is number && data.total >= 0 &&
+               data.status in ['pending', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled'] &&
+               data.createdAt == request.time &&
+               (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100)) &&
+               (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 20)) &&
+               isValidId(orderId);
+      }
+
+      allow create: if isValidOrder(incoming());
+      allow get, list: if isAdmin();
+      allow update: if isAdmin() && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().status in ['pending', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled'] &&
+        incoming().updatedAt == request.time
+      );
+      allow delete: if false;
+    }
+
+    // --- Reservations ---
+    match /reservations/{resId} {
+      function isValidReservation(data) {
+        return data.keys().hasAll(['name', 'email', 'phone', 'date', 'time', 'guests', 'status', 'createdAt']) &&
+               data.name is string && data.name.size() <= 100 &&
+               data.email is string && data.email.size() <= 100 &&
+               data.phone is string && data.phone.size() <= 20 &&
+               data.date is string &&
+               data.time is string &&
+               data.guests is string &&
+               data.status in ['pending', 'confirmed', 'cancelled', 'completed'] &&
+               data.createdAt == request.time &&
+               isValidId(resId);
+      }
+
+      allow create: if isValidReservation(incoming());
+      allow get, list: if isAdmin();
+      allow update: if isAdmin() && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        incoming().status in ['pending', 'confirmed', 'cancelled', 'completed'] &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+      );
+      allow delete: if false;
+    }
+  }
+}
